@@ -111,7 +111,6 @@ export class AuthService {
 
         const hashed = await bcrypt.hash(newPassword, 10);
 
-        // Cập nhật mật khẩu + xoá token reset
         await this.db.query(
             'UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
             [hashed, user.id],
