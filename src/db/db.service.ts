@@ -1,4 +1,3 @@
-// src/db/db.service.ts
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { createPool, Pool } from 'mysql2/promise';
 import * as dotenv from 'dotenv';

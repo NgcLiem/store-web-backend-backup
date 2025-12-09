@@ -17,7 +17,7 @@ export class AuthService {
         console.log('LOGIN INPUT:', email);
 
         const rows = await this.db.query<any>(
-            'SELECT id, email, password, role FROM users WHERE email = ? LIMIT 1',
+            'SELECT id, email, password, role, status FROM users WHERE email = ? LIMIT 1',
             [email],
         );
 
@@ -27,6 +27,10 @@ export class AuthService {
 
         if (!user) {
             throw new UnauthorizedException('Email không tồn tại');
+        }
+
+        if (user.status !== 'active') {
+            throw new UnauthorizedException('Tài khoản của bạn đang bị khoá hoặc chưa được kích hoạt');
         }
 
         const match = await bcrypt.compare(password, user.password);
@@ -103,7 +107,7 @@ export class AuthService {
             [token],
         );
 
-        if (!rows || rows.length === 0) {
+        if (!rows || rows.length === 0 || rows[0].status !== 'active') {
             throw new BadRequestException('Token không hợp lệ hoặc đã hết hạn!');
         }
 
@@ -111,7 +115,6 @@ export class AuthService {
 
         const hashed = await bcrypt.hash(newPassword, 10);
 
-        // Cập nhật mật khẩu + xoá token reset
         await this.db.query(
             'UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
             [hashed, user.id],
@@ -126,11 +129,11 @@ export class AuthService {
         }
 
         const rows = await this.db.query<any>(
-            'SELECT id, email FROM users WHERE email = ? LIMIT 1',
+            'SELECT id, email, status FROM users WHERE email = ? LIMIT 1',
             [email],
         );
 
-        if (!rows || rows.length === 0) {
+        if (!rows || rows.length === 0 || rows[0].status !== 'active') {
             return {
                 message:
                     'Nếu email tồn tại, link đặt lại mật khẩu đã được gửi. Hãy kiểm tra hộp thư của bạn.',

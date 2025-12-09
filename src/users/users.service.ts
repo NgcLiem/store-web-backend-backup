@@ -13,4 +13,22 @@ export class UsersService {
         const rows = await this.db.query('SELECT * FROM users WHERE id = ?', [id]);
         return rows[0] || null;
     }
+
+    async updateStatus(id: number, status: string) {
+        const normalized =
+            status === 'active' || status === 'inactive'
+                ? status
+                : status
+                    ? 'active'
+                    : 'inactive';
+
+        await this.db.query(
+            'UPDATE users SET status = ? WHERE id = ?',
+            [normalized, id],
+        );
+
+        return { id, status: normalized };
+    }
+
+
 }

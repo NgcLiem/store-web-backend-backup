@@ -14,16 +14,15 @@ export class UploadController {
     @UseInterceptors(
         FileInterceptor('file', {
             storage: diskStorage({
-                destination: './uploads', //  nơi lưu file
+                destination: './uploads',
                 filename: (req, file, callback) => {
-                    //  tạo tên file duy nhất
                     const uniqueName =
                         Date.now() + '-' + Math.round(Math.random() * 1e9);
                     const fileExt = extname(file.originalname);
                     callback(null, uniqueName + fileExt);
                 },
             }),
-            limits: { fileSize: 5 * 1024 * 1024 }, // max 5MB
+            limits: { fileSize: 5 * 1024 * 1024 },
         }),
     )
     upload(@UploadedFile() file: any) {
@@ -31,7 +30,6 @@ export class UploadController {
             return { error: 'Không có file' };
         }
 
-        //  URL ảnh trả về cho frontend
         const url = `http://localhost:3001/uploads/${file.filename}`;
 
         return { url };

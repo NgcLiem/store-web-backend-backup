@@ -5,7 +5,6 @@ import { DbService } from '../db/db.service';
 export class CartService {
     constructor(private readonly db: DbService) { }
 
-    // đảm bảo user có cart, nếu chưa thì tạo
     private async ensureCart(user_id: number): Promise<number> {
         const carts = await this.db.query<any>(
             'SELECT id FROM carts WHERE user_id = ? LIMIT 1',
@@ -21,7 +20,6 @@ export class CartService {
         return result.insertId || result[0]?.insertId;
     }
 
-    // GET cart của user: join carts + cart_items + products
     async getUserCart(user_id: number) {
         if (!user_id) throw new BadRequestException('Thiếu user_id');
 
@@ -48,7 +46,6 @@ export class CartService {
         return { cart_id: cartId, user_id, items };
     }
 
-    // POST /cart  body: { user_id, product_id, quantity }
     async addItem(body: any) {
         const user_id = Number(body.user_id);
         const product_id = Number(body.product_id);
@@ -60,14 +57,12 @@ export class CartService {
 
         const cartId = await this.ensureCart(user_id);
 
-        // kiểm tra xem đã có item cùng product_id trong cart chưa
         const existing = await this.db.query<any>(
             'SELECT id, quantity FROM cart_items WHERE cart_id = ? AND product_id = ?',
             [cartId, product_id],
         );
 
         if (existing.length > 0) {
-            // update quantity
             const item = existing[0];
             const newQty = item.quantity + quantity;
             await this.db.query(

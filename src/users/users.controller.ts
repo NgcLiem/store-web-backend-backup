@@ -1,4 +1,4 @@
-import { Controller, Get, Param, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Param, ParseIntPipe, Patch, Body } from '@nestjs/common';
 import { UsersService } from './users.service';
 
 @Controller('users')
@@ -14,4 +14,13 @@ export class UsersController {
     getOne(@Param('id', ParseIntPipe) id: number) {
         return this.service.findOne(id);
     }
+
+    @Patch(':id')
+    updateStatus(
+        @Param('id', ParseIntPipe) id: number,
+        @Body('status') status: string,
+    ) {
+        return this.service.updateStatus(id, status);
+    }
+
 }

@@ -8,13 +8,21 @@ import {
     Body,
     Put,
     Delete,
+    Req,
+    UseGuards,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('orders')
 export class OrdersController {
     constructor(private readonly service: OrdersService) { }
 
+    @UseGuards(JwtAuthGuard)
+    @Post('checkout')
+    checkout(@Req() req: any, @Body() body: any) {
+        return this.service.checkout(req.user.id, body);
+    }
     // GET /orders?user_id=3&status=pending
     @Get()
     getAll(
@@ -49,4 +57,5 @@ export class OrdersController {
     remove(@Param('id', ParseIntPipe) id: number) {
         return this.service.remove(id);
     }
+
 }
