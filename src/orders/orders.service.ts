@@ -1,9 +1,6 @@
-import {
-    Injectable,
-    BadRequestException,
-    NotFoundException,
-} from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, } from '@nestjs/common';
 import { DbService } from '../db/db.service';
+import { VouchersService } from '../vouchers/vouchers.service';
 
 export interface Order {
     id: number;
@@ -25,9 +22,11 @@ export interface OrderItem {
 
 @Injectable()
 export class OrdersService {
-    constructor(private readonly db: DbService) { }
+    constructor(
+        private readonly db: DbService,
+        private readonly vouchersService: VouchersService,
+    ) { }
 
-    // GET /orders?user_id=3&status=pending
     async findAll(params: { user_id?: number; status?: string } = {}) {
         const { user_id, status } = params;
         let sql = 'SELECT * FROM orders WHERE 1=1';
@@ -181,4 +180,97 @@ export class OrdersService {
 
         return { ok: true, message: 'Đã xoá đơn hàng' };
     }
+
+    async checkout(userId: number, dto: any) {
+        const { address_id, payment_method_id, items, voucher_code } = dto;
+
+        if (!Array.isArray(items) || items.length === 0) {
+            throw new BadRequestException('Giỏ hàng trống');
+        }
+
+        // 1. Lấy thông tin sản phẩm
+        const ids = items.map((i) => i.product_id);
+        const products: any[] = await this.db.query(
+            `SELECT * FROM products WHERE id IN (${ids.map(() => '?').join(',')})`,
+            ids,
+        );
+
+        if (products.length !== ids.length) {
+            throw new BadRequestException('Một số sản phẩm không tồn tại');
+        }
+
+        // 2. Tính subTotal
+        let subTotal = 0;
+        const orderItems = items.map((i) => {
+            const p = products.find((x) => x.id === i.product_id);
+            const price = Number(p.price);
+            const qty = Number(i.quantity || 1);
+            subTotal += price * qty;
+            return {
+                product_id: i.product_id,
+                quantity: qty,
+                price,
+            };
+        });
+
+        // 3. Nếu có voucher -> validate
+        let discount = 0;
+        let voucher_id: number | null = null;
+        let user_voucher_id: number | null = null;
+
+        if (voucher_code) {
+            const res = await this.vouchersService.validateForUser(
+                userId,
+                voucher_code,
+                subTotal,
+            );
+            discount = res.discount;
+            voucher_id = res.voucher_id;
+            user_voucher_id = res.user_voucher_id;
+        }
+
+        const shippingFee = 0; // tuỳ logic của bạn
+        const total = subTotal - discount + shippingFee;
+
+        // 4. Tạo order
+        const result: any = await this.db.query(
+            `INSERT INTO orders (user_id, address_id, payment_method_id, voucher_id, sub_total, discount, shipping_fee, total, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NOW())`,
+            [
+                userId,
+                address_id || null,
+                payment_method_id || null,
+                voucher_id,
+                subTotal,
+                discount,
+                shippingFee,
+                total,
+            ],
+        );
+        const orderId = result.insertId;
+
+        // 5. Tạo order_items
+        for (const item of orderItems) {
+            await this.db.query(
+                `INSERT INTO order_items (order_id, product_id, quantity, price)
+       VALUES (?, ?, ?, ?)`,
+                [orderId, item.product_id, item.quantity, item.price],
+            );
+        }
+
+        // 6. Đánh dấu voucher đã dùng (nếu có)
+        if (user_voucher_id) {
+            await this.vouchersService.markUsed(user_voucher_id);
+        }
+
+        return {
+            id: orderId,
+            subTotal,
+            discount,
+            shippingFee,
+            total,
+            status: 'PENDING',
+        };
+    }
+
 }

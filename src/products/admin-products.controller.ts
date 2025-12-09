@@ -1,5 +1,11 @@
-import { Controller, Get, Post, Put, Delete, Param, Body, Query, ParseIntPipe, UseGuards } from '@nestjs/common';
+import {
+    Controller, Get, Post, Put, Delete, Param, Body, Query, ParseIntPipe, UseGuards,
+    UseInterceptors, UploadedFile, BadRequestException
+} from '@nestjs/common';
+
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ProductsService } from './products.service';
+import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
@@ -9,10 +15,15 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 @Controller('admin/products')
 
 export class AdminProductsController {
-    constructor(private readonly productsService: ProductsService) { }
+    constructor(private readonly productsService: ProductsService,
+        private readonly cloudinaryService: CloudinaryService,
+    ) { }
 
     @Get()
-    findAll(@Query('q') q?: string) {
+    findAll(
+        @Query('q') q?: string,
+        @Query('category') category?: string
+    ) {
         return this.productsService.findAll(q);
     }
 
@@ -32,5 +43,23 @@ export class AdminProductsController {
     @Delete(':id')
     remove(@Param('id', ParseIntPipe) id: number) {
         return this.productsService.remove(id);
+    }
+
+    @Post('upload-image')
+    @UseInterceptors(FileInterceptor('file'))
+    async uploadImage(@UploadedFile() file: Express.Multer.File) {
+        if (!file) {
+            throw new BadRequestException('Không có file nào được gửi lên');
+        }
+
+        const result = await this.cloudinaryService.uploadImage(
+            file.path,
+            'donidg/products',
+        );
+
+        return {
+            url: result.secure_url,
+            public_id: result.public_id,
+        };
     }
 }
