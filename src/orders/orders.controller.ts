@@ -10,6 +10,7 @@ import {
     Delete,
     Req,
     UseGuards,
+    Patch,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -23,7 +24,6 @@ export class OrdersController {
     checkout(@Req() req: any, @Body() body: any) {
         return this.service.checkout(req.user.id, body);
     }
-    // GET /orders?user_id=3&status=pending
     @Get()
     getAll(
         @Query('user_id') userId?: string,
@@ -44,6 +44,16 @@ export class OrdersController {
     @Post()
     create(@Body() body: any) {
         return this.service.create(body);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Patch(':id/cancel')
+    cancel(
+        @Req() req: any,
+        @Param('id', ParseIntPipe) id: number,
+    ) {
+        // req.user.id lấy từ JwtStrategy
+        return this.service.cancelOrder(id, req.user.id);
     }
 
     // PUT /orders/:id

@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { DbService } from '../db/db.service';
 
 @Injectable()
@@ -10,17 +10,16 @@ export class CartService {
             'SELECT id FROM carts WHERE user_id = ? LIMIT 1',
             [user_id],
         );
-
         if (carts.length > 0) return carts[0].id;
 
         const result: any = await this.db.query(
             'INSERT INTO carts (user_id) VALUES (?)',
             [user_id],
         );
-        return result.insertId || result[0]?.insertId;
+        return result.insertId;
     }
 
-    async getUserCart(user_id: number) {
+    async getCart(user_id: number) {
         if (!user_id) throw new BadRequestException('Thiếu user_id');
 
         const cartId = await this.ensureCart(user_id);
@@ -28,84 +27,98 @@ export class CartService {
         const items = await this.db.query<any>(
             `
       SELECT 
-        ci.id as cart_item_id,
+        ci.id AS cart_item_id,
+        ci.product_id,
         ci.quantity,
-        p.id as product_id,
+        ci.size,
         p.name,
         p.price,
-        p.image_url,
-        p.stock
+        p.image_url
       FROM cart_items ci
       JOIN products p ON p.id = ci.product_id
       WHERE ci.cart_id = ?
       ORDER BY ci.id DESC
-    `,
+      `,
             [cartId],
         );
 
-        return { cart_id: cartId, user_id, items };
+        const sub_total = items.reduce((sum, it) => sum + Number(it.price) * Number(it.quantity), 0);
+
+        return {
+            cart_id: cartId,
+            items,
+            sub_total,
+        };
     }
 
-    async addItem(body: any) {
-        const user_id = Number(body.user_id);
-        const product_id = Number(body.product_id);
-        const quantity = Number(body.quantity || 1);
+    async addItem(user_id: number, dto: any) {
+        const { product_id, quantity = 1, size = null } = dto;
+        const pid = Number(product_id);
+        const qty = Number(quantity);
 
-        if (!user_id || !product_id) {
-            throw new BadRequestException('Thiếu user_id hoặc product_id');
-        }
+        if (!pid) throw new BadRequestException('Thiếu product_id');
+        if (!qty || qty < 1) throw new BadRequestException('Số lượng không hợp lệ');
 
         const cartId = await this.ensureCart(user_id);
 
-        const existing = await this.db.query<any>(
-            'SELECT id, quantity FROM cart_items WHERE cart_id = ? AND product_id = ?',
-            [cartId, product_id],
+        // Nếu cùng product + size -> cộng dồn (chuẩn production)
+        const existed = await this.db.query<any>(
+            `SELECT id, quantity FROM cart_items WHERE cart_id=? AND product_id=? AND (size <=> ?) LIMIT 1`,
+            [cartId, pid, size],
         );
 
-        if (existing.length > 0) {
-            const item = existing[0];
-            const newQty = item.quantity + quantity;
-            await this.db.query(
-                'UPDATE cart_items SET quantity = ? WHERE id = ?',
-                [newQty, item.id],
-            );
-        } else {
-            await this.db.query(
-                'INSERT INTO cart_items (cart_id, product_id, quantity) VALUES (?, ?, ?)',
-                [cartId, product_id, quantity],
-            );
+        if (existed.length > 0) {
+            const newQty = Number(existed[0].quantity) + qty;
+            await this.db.query(`UPDATE cart_items SET quantity=? WHERE id=?`, [newQty, existed[0].id]);
+            return { ok: true, message: 'Đã cập nhật số lượng', cart_item_id: existed[0].id };
         }
 
-        return { ok: true, message: 'Đã thêm vào giỏ hàng' };
+        const result: any = await this.db.query(
+            `INSERT INTO cart_items (cart_id, product_id, quantity, size) VALUES (?, ?, ?, ?)`,
+            [cartId, pid, qty, size],
+        );
+
+        return { ok: true, message: 'Đã thêm vào giỏ hàng', cart_item_id: result.insertId };
     }
 
-    // PUT /cart/item/:id  (update quantity)
-    async updateItem(cartItemId: number, body: any) {
-        const quantity = Number(body.quantity);
+    async updateItem(user_id: number, cartItemId: number, dto: any) {
+        const { quantity, size } = dto;
 
-        if (!cartItemId) throw new BadRequestException('Thiếu cartItemId');
-        if (!quantity || quantity <= 0) {
-            throw new BadRequestException('Số lượng phải > 0');
+        const cartId = await this.ensureCart(user_id);
+
+        const rows = await this.db.query<any>(
+            `SELECT * FROM cart_items WHERE id=? AND cart_id=? LIMIT 1`,
+            [cartItemId, cartId],
+        );
+        if (rows.length === 0) throw new NotFoundException('Cart item không tồn tại');
+
+        if (quantity !== undefined) {
+            const qty = Number(quantity);
+            if (!qty || qty < 1) throw new BadRequestException('Số lượng không hợp lệ');
+            await this.db.query(`UPDATE cart_items SET quantity=? WHERE id=?`, [qty, cartItemId]);
         }
 
-        await this.db.query('UPDATE cart_items SET quantity = ? WHERE id = ?', [
-            quantity,
-            cartItemId,
-        ]);
-        return { ok: true, message: 'Cập nhật giỏ hàng thành công' };
+        if (size !== undefined) {
+            await this.db.query(`UPDATE cart_items SET size=? WHERE id=?`, [size, cartItemId]);
+        }
+
+        return { ok: true, message: 'Đã cập nhật giỏ hàng' };
     }
 
-    // DELETE /cart/item/:id
-    async removeItem(cartItemId: number) {
-        if (!cartItemId) throw new BadRequestException('Thiếu cartItemId');
-        await this.db.query('DELETE FROM cart_items WHERE id = ?', [cartItemId]);
-        return { ok: true, message: 'Đã xoá sản phẩm khỏi giỏ' };
+    async removeItem(user_id: number, cartItemId: number) {
+        const cartId = await this.ensureCart(user_id);
+
+        const rows = await this.db.query<any>(
+            `SELECT id FROM cart_items WHERE id=? AND cart_id=? LIMIT 1`,
+            [cartItemId, cartId],
+        );
+        if (rows.length === 0) throw new NotFoundException('Cart item không tồn tại');
+
+        await this.db.query(`DELETE FROM cart_items WHERE id=?`, [cartItemId]);
+        return { ok: true, message: 'Đã xoá sản phẩm khỏi giỏ hàng' };
     }
 
-    // DELETE /cart/clear?user_id=3
     async clearUserCart(user_id: number) {
-        if (!user_id) throw new BadRequestException('Thiếu user_id');
-
         const carts = await this.db.query<any>(
             'SELECT id FROM carts WHERE user_id = ? LIMIT 1',
             [user_id],
