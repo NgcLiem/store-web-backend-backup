@@ -188,35 +188,76 @@ export class OrdersService {
             throw new BadRequestException('Giỏ hàng trống');
         }
 
-        // 1. Lấy thông tin sản phẩm
-        const ids = items.map((i) => i.product_id);
-        const products: any[] = await this.db.query(
-            `SELECT * FROM products WHERE id IN (${ids.map(() => '?').join(',')})`,
-            ids,
+        // 1. Lấy địa chỉ & kiểm tra thuộc user
+        const [address]: any[] = await this.db.query(
+            'SELECT * FROM addresses WHERE id = ? AND user_id = ?',
+            [address_id, userId],
         );
+        if (!address) {
+            throw new BadRequestException('Địa chỉ không hợp lệ');
+        }
+        const shippingAddress: string = address.address_line;
 
-        if (products.length !== ids.length) {
-            throw new BadRequestException('Một số sản phẩm không tồn tại');
+        // 2. Lấy phương thức thanh toán & map sang ENUM trong orders.payment_method
+        let paymentEnum: 'cod' | 'credit_card' | 'bank_transfer' = 'cod';
+        let paymentMethodId: number | null = null;
+
+        if (payment_method_id) {
+            const [pm]: any[] = await this.db.query(
+                'SELECT * FROM payment_methods WHERE id = ? AND user_id = ? AND status = "ACTIVE"',
+                [payment_method_id, userId],
+            );
+            if (!pm) {
+                throw new BadRequestException('Phương thức thanh toán không hợp lệ');
+            }
+
+            paymentMethodId = pm.id;
+            const type = String(pm.type || '').toUpperCase();
+            if (type === 'CARD' || type === 'WALLET') {
+                paymentEnum = 'credit_card';
+            } else if (type === 'BANK') {
+                paymentEnum = 'bank_transfer';
+            } else {
+                paymentEnum = 'cod';
+            }
         }
 
-        // 2. Tính subTotal
-        let subTotal = 0;
-        const orderItems = items.map((i) => {
-            const p = products.find((x) => x.id === i.product_id);
-            const price = Number(p.price);
-            const qty = Number(i.quantity || 1);
-            subTotal += price * qty;
-            return {
-                product_id: i.product_id,
-                quantity: qty,
-                price,
-            };
-        });
+        // 3. Tính sub_total từ products + items
+        const productIds = items.map((it: any) => it.product_id).filter(Boolean);
+        if (productIds.length === 0) {
+            throw new BadRequestException('Danh sách sản phẩm không hợp lệ');
+        }
 
-        // 3. Nếu có voucher -> validate
+        const products = await this.db.query<any>(
+            `SELECT id, price FROM products WHERE id IN (${productIds
+                .map(() => '?')
+                .join(',')})`,
+            productIds,
+        );
+
+        const priceMap = new Map<number, number>();
+        products.forEach((p: any) => priceMap.set(p.id, Number(p.price)));
+
+        let subTotal = 0;
+        const orderItemsToInsert: { product_id: number; quantity: number; price: number }[] = [];
+
+        for (const item of items) {
+            const pid = Number(item.product_id);
+            const qty = Number(item.quantity || 1);
+            const price = priceMap.get(pid);
+
+            if (!price) {
+                throw new BadRequestException(`Sản phẩm id=${pid} không tồn tại hoặc không có giá`);
+            }
+
+            subTotal += price * qty;
+            orderItemsToInsert.push({ product_id: pid, quantity: qty, price });
+        }
+
+        // 4. Voucher: tính discount & lấy voucher_id
         let discount = 0;
-        let voucher_id: number | null = null;
-        let user_voucher_id: number | null = null;
+        let voucherId: number | null = null;
+        let userVoucherId: number | null = null;
 
         if (voucher_code) {
             const res = await this.vouchersService.validateForUser(
@@ -224,53 +265,116 @@ export class OrdersService {
                 voucher_code,
                 subTotal,
             );
-            discount = res.discount;
-            voucher_id = res.voucher_id;
-            user_voucher_id = res.user_voucher_id;
+            // validateForUser nên trả về: { discount, voucher_id, user_voucher_id, finalTotal, ... }
+            discount = res.discount || 0;
+            voucherId = res.voucher_id ?? null;
+            userVoucherId = res.user_voucher_id ?? null;
         }
 
-        const shippingFee = 0; // tuỳ logic của bạn
-        const total = subTotal - discount + shippingFee;
+        const shippingFee = 0; // nếu sau này có phí ship thì sửa tại đây
+        let totalAmount = subTotal - discount + shippingFee;
+        if (totalAmount < 0) totalAmount = 0;
 
-        // 4. Tạo order
-        const result: any = await this.db.query(
-            `INSERT INTO orders (user_id, address_id, payment_method_id, voucher_id, sub_total, discount, shipping_fee, total, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NOW())`,
-            [
-                userId,
-                address_id || null,
-                payment_method_id || null,
-                voucher_id,
-                subTotal,
-                discount,
-                shippingFee,
-                total,
-            ],
-        );
-        const orderId = result.insertId;
+        // 5. Tạo order: DÙNG ĐỦ CÁC CỘT DB BẠN ĐÃ CÓ
+        const insertOrderSql = `
+      INSERT INTO orders (
+        user_id,
+        address_id,
+        payment_method_id,
+        voucher_id,
+        order_date,
+        sub_total,
+        discount,
+        shipping_fee,
+        total_amount,
+        status,
+        shipping_address,
+        payment_method
+      )
+      VALUES (?, ?, ?, ?, NOW(), ?, ?, ?, ?, 'pending', ?, ?)
+    `;
 
-        // 5. Tạo order_items
-        for (const item of orderItems) {
-            await this.db.query(
-                `INSERT INTO order_items (order_id, product_id, quantity, price)
-       VALUES (?, ?, ?, ?)`,
-                [orderId, item.product_id, item.quantity, item.price],
-            );
+        const orderParams = [
+            userId,
+            address_id,
+            paymentMethodId,
+            voucherId,
+            subTotal,
+            discount,
+            shippingFee,
+            totalAmount,
+            shippingAddress,
+            paymentEnum,
+        ];
+
+        const result: any = await this.db.query(insertOrderSql, orderParams);
+        const orderId = result.insertId || result[0]?.insertId;
+
+        // 6. Tạo order_items
+        const itemSql = `
+      INSERT INTO order_items (order_id, product_id, quantity, price)
+      VALUES (?, ?, ?, ?)
+    `;
+        for (const oi of orderItemsToInsert) {
+            await this.db.query(itemSql, [orderId, oi.product_id, oi.quantity, oi.price]);
         }
 
-        // 6. Đánh dấu voucher đã dùng (nếu có)
-        if (user_voucher_id) {
-            await this.vouchersService.markUsed(user_voucher_id);
+        // 7. Đánh dấu voucher đã dùng
+        if (userVoucherId) {
+            await this.vouchersService.markUsed(userVoucherId);
         }
 
         return {
             id: orderId,
-            subTotal,
+            user_id: userId,
+            address_id,
+            payment_method_id: paymentMethodId,
+            voucher_id: voucherId,
+            sub_total: subTotal,
             discount,
-            shippingFee,
-            total,
-            status: 'PENDING',
+            shipping_fee: shippingFee,
+            total_amount: totalAmount,
+            status: 'pending',
+            shipping_address: shippingAddress,
+            payment_method: paymentEnum,
         };
     }
+    async cancelOrder(orderId: number, userId: number) {
+        if (!orderId) throw new BadRequestException('Thiếu id đơn hàng');
 
+        const rows: any[] = await this.db.query(
+            'SELECT * FROM orders WHERE id = ?',
+            [orderId],
+        );
+        const order = rows[0];
+
+        if (!order) {
+            throw new NotFoundException('Không tìm thấy đơn hàng');
+        }
+
+        // kiểm tra đơn có thuộc về user không
+        if (order.user_id !== userId) {
+            throw new BadRequestException('Bạn không có quyền hủy đơn hàng này');
+        }
+
+        // chỉ cho phép hủy nếu đang ở các trạng thái này
+        const notCancelableStatuses = ['shipped', 'delivered', 'cancelled', 'completed'];
+        if (notCancelableStatuses.includes(order.status)) {
+            throw new BadRequestException(
+                'Không thể hủy đơn hàng ở trạng thái hiện tại',
+            );
+        }
+
+        await this.db.query(
+            'UPDATE orders SET status = "cancelled" WHERE id = ?',
+            [orderId],
+        );
+
+        return {
+            ok: true,
+            message: 'Đã hủy đơn hàng',
+            id: orderId,
+            status: 'cancelled',
+        };
+    }
 }
